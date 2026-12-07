@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#1b361e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Esmaga Formigas</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;user-select:none;-webkit-user-select:none;touch-action:none}
+html,body{position:fixed;inset:0;width:100%;height:100%;background:#1b361e;overflow:hidden;font-family:sans-serif}
+canvas{display:block;width:100%;height:100%}
+#placar{position:fixed;top:20px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.2);color:#fff;padding:10px 26px;border-radius:50px;font-size:20px;font-weight:700;z-index:20;pointer-events:none;display:none;gap:20px;white-space:nowrap}
+#pontos{color:#ff4757}#nivel{color:#ffa502}
+.tela{position:fixed;inset:0;background:rgba(15,25,16,.94);display:flex;flex-direction:column;justify-content:center;align-items:center;z-index:100;color:#fff;text-align:center;padding:20px}
+.tela h1{font-size:36px;color:#ff4757;margin-bottom:18px}
+#legenda{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:20px;padding:16px 20px;margin-bottom:26px;width:100%;max-width:360px;display:flex;flex-direction:column;gap:12px;text-align:left}
+.item{display:flex;align-items:center;gap:14px;font-size:16px;color:#e0e0e0}
+.icone{width:32px;height:32px;flex-shrink:0}
+.btn{padding:16px 46px;font-size:20px;font-weight:700;color:#fff;background:#ff4757;border:none;border-radius:50px;cursor:pointer;touch-action:manipulation;box-shadow:0 8px 20px rgba(255,71,87,.4)}
+.btn:active{transform:scale(.95)}
+#game-over{display:none}
+#game-over p{font-size:20px;color:#ccc;margin-bottom:28px}
+</style>
+</head>
+<body>
+<div id="placar"><div>Pontos: <span id="pontos">0</span></div><div>Nível: <span id="nivel">1</span></div></div>
+<div id="tela-inicio" class="tela"><h1>ESMAGA FORMIGAS</h1><div id="legenda"></div><button id="btn-comecar" class="btn">Começar</button></div>
+<div id="game-over" class="tela"><h1>GAME OVER</h1><p>Clicou na formiga preta! Pontuação: <strong id="pontos-finais">0</strong></p><button id="btn-recomecar" class="btn">Recomeçar</button></div>
+<canvas id="jogo"></canvas>
+<script>
+const $=id=>document.getElementById(id),c=$('jogo'),ctx=c.getContext('2d');
+let W=360,H=640,pontos=0,boas=0,ativo=false,tempo=0,fator=1,tEfeito=null,uSpawn=0,tremor=0,audio=null,formigas=[],parts=[],txts=[];
+
+const leg=[
+  ['#ff2e43','#ff8a95','<b>vermelha:</b> +1 ponto'],
+  ['#ffa502','#ffeaa7','<b>Dourada:</b> +5 pontos'],
+  ['#00a8ff','#7ef9ff','<b>Azul:</b> Mais lento'],
+  ['#133a1e','#80ed99','<b>Verde escuro:</b> Mais rápido'],
+  ['#1e1e24','#8c96a6','<b>Preta:</b> Game over']
+];
+$('legenda').innerHTML=leg.map(([cor,b,t])=>`<div class="item"><svg class="icone" viewBox="0 0 64 64"><g stroke="${b}" stroke-width="3" stroke-linecap="round" fill="none"><path d="M26 24L12 16M38 24L52 16M25 32H10M39 32H54M26 40L12 50M38 40L52 50"/></g><ellipse cx="32" cy="46" rx="9" ry="12" fill="${cor}" stroke="${b}" stroke-width="2"/><circle cx="32" cy="30" r="6" fill="${cor}" stroke="${b}" stroke-width="2"/><circle cx="32" cy="18" r="6.5" fill="${cor}" stroke="${b}" stroke-width="2"/></svg><span>${t}</span></div>`).join('');
+
+const resize=()=>{W=c.width=innerWidth||360;H=c.height=innerHeight||640;};
+addEventListener('resize',resize);resize();
+
+function som(tom=900){
+  try{
+    if(!audio)audio=new(window.AudioContext||window.webkitAudioContext)();
+    if(audio.state==='suspended')audio.resume();
+    const a=audio.currentTime,d=.35,b=audio.createBuffer(1,audio.sampleRate*d,audio.sampleRate),dt=b.getChannelData(0);
+    for(let i=0;i<dt.length;i++)dt[i]=Math.random()*2-1;
+    const r=audio.createBufferSource();r.buffer=b;
+    const f=audio.createBiquadFilter();f.type='lowpass';f.frequency.setValueAtTime(tom,a);f.frequency.exponentialRampToValueAtTime(80,a+d);
+    const g=audio.createGain();g.gain.setValueAtTime(.5,a);g.gain.exponentialRampToValueAtTime(.01,a+d);
+    r.connect(f);f.connect(g);g.connect(audio.destination);r.start(a);
+  }catch(e){}
+}
+
+function explodir(x,y,q,t,pal){
+  som(t);tremor=8;
+  for(let i=0;i<q;i++){
+    const a=Math.random()*6.28,v=Math.random()*9+2;
+    parts.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,r:Math.random()*6+3,cor:pal[i%pal.length],vida:1});
+  }
+}
+
+function spawn(){
+  const lim=Math.max(4,7-Math.floor(tempo/25));
+  let tipo='vermelha';
+  if(boas>=lim){tipo='preta';boas=0;}
+  else{boas++;const r=Math.random();if(r<.07)tipo='azul';else if(r<.15)tipo='verde';else if(r<.23)tipo='maior';}
+  const b=Math.floor(Math.random()*4),x=b===1?W+40:(b===3?-40:Math.random()*W),y=b===0?-40:(b===2?H+40:Math.random()*H);
+  const ax=b===1?-40:(b===3?W+40:Math.random()*W),ay=b===0?H+40:(b===2?-40:Math.random()*H);
+  const mult=Math.min(2,1+tempo*.008),ang=Math.atan2(ay-y,ax-x),vel=(tipo==='maior'?1.6:Math.random()*1.3+1.9)*mult;
+  formigas.push({x,y,vx:Math.cos(ang)*vel,vy:Math.sin(ang)*vel,ang:ang+1.57,tipo,vidas:tipo==='maior'?2:1,val:tipo==='maior'?5:(tipo==='azul'?2:(tipo==='verde'?-1:1)),raio:tipo==='maior'?36:26,flash:0});
+}
+
+function desenhar(f){
+  ctx.save();ctx.translate(f.x,f.y);ctx.rotate(f.ang+Math.sin(performance.now()*.02)*.12);
+  if(f.tipo==='maior')ctx.scale(1.45,1.45);
+  const cores={vermelha:['#ff2e43','#ff8a95'],preta:['#1e1e24','#8c96a6'],maior:['#ffa502','#ffeaa7'],azul:['#00a8ff','#7ef9ff'],verde:['#133a1e','#80ed99']};
+  let [cor,borda]=f.flash>0?['#fff','#fff']:cores[f.tipo];if(f.flash>0)f.flash--;
+  ctx.strokeStyle=borda;ctx.lineWidth=2.5;ctx.lineCap='round';ctx.beginPath();
+  ctx.moveTo(-6,-6);ctx.lineTo(-18,-13);ctx.moveTo(6,-6);ctx.lineTo(18,-13);
+  ctx.moveTo(-7,0);ctx.lineTo(-20,0);ctx.moveTo(7,0);ctx.lineTo(20,0);
+  ctx.moveTo(-6,6);ctx.lineTo(-18,14);ctx.moveTo(6,6);ctx.lineTo(18,14);
+  ctx.moveTo(-3,-14);ctx.lineTo(-9,-22);ctx.moveTo(3,-14);ctx.lineTo(9,-22);ctx.stroke();
+  ctx.fillStyle=cor;
+  ctx.beginPath();ctx.ellipse(0,11,7,10,0,0,6.28);ctx.fill();ctx.stroke();
+  ctx.beginPath();ctx.arc(0,-1,5,0,6.28);ctx.fill();ctx.stroke();
+  ctx.beginPath();ctx.arc(0,-11,5.5,0,6.28);ctx.fill();ctx.stroke();ctx.restore();
+}
+
+c.addEventListener('pointerdown',e=>{
+  e.preventDefault();if(!ativo)return;
+  const x=e.clientX,y=e.clientY;
+  for(let i=formigas.length-1;i>=0;i--){
+    const f=formigas[i];
+    if(Math.hypot(x-f.x,y-f.y)<=f.raio+14){
+      if(f.tipo==='preta'){ativo=false;clearTimeout(tEfeito);fator=1;$('pontos-finais').textContent=pontos;$('game-over').style.display='flex';return;}
+      if(--f.vidas>0){f.flash=6;f.vx*=1.4;f.vy*=1.4;explodir(x,y,10,1400,['#ffa502','#fff']);}
+      else{
+        pontos=Math.max(0,pontos+f.val);$('pontos').textContent=pontos;
+        if(f.tipo==='azul'){
+          clearTimeout(tEfeito);
+          if(fator>1){fator=1;txts.push({x,y,txt:'+2 NORMAL!',cor:'#fff',tam:24,vida:1});}
+          else{fator=.32;tEfeito=setTimeout(()=>fator=1,3000);txts.push({x,y,txt:'+2 LENTO!',cor:'#7ef9ff',tam:24,vida:1});}
+          explodir(x,y,35,1800,['#00d2ff','#7ef9ff','#fff']);
+        }
+        else if(f.tipo==='verde'){
+          clearTimeout(tEfeito);
+          if(fator<1){fator=1;txts.push({x,y,txt:'-1 NORMAL!',cor:'#fff',tam:24,vida:1});}
+          else{fator=1.85;tEfeito=setTimeout(()=>fator=1,3000);txts.push({x,y,txt:'-1 RÁPIDO!',cor:'#80ed99',tam:24,vida:1});}
+          explodir(x,y,35,350,['#133a1e','#55a630','#80ed99']);
+        }
+        else{txts.push({x,y,txt:`+${f.val}`,cor:f.val>1?'#ffd32a':'#fff',tam:f.val>1?30:22,vida:1});explodir(x,y,f.tipo==='maior'?45:25,f.tipo==='maior'?600:900,['#ff4757','#ffa502','#ffdd59','#fff']);}
+        formigas.splice(i,1);
+      }
+      break;
+    }
+  }
+});
+
+setInterval(()=>{if(ativo){tempo++;$('nivel').textContent=Math.floor(tempo/20)+1;}},1000);
+
+function loop(agora){
+  requestAnimationFrame(loop);
+  ctx.fillStyle=fator<1?'#12262b':(fator>1?'#263315':'#1b361e');ctx.fillRect(0,0,W,H);
+  ctx.save();
+  if(tremor>0){ctx.translate((Math.random()-.5)*tremor,(Math.random()-.5)*tremor);tremor*=.8;}
+  if(ativo&&agora-uSpawn>Math.max(280,500-tempo*2.5)/fator){spawn();uSpawn=agora;}
+  for(let i=formigas.length-1;i>=0;i--){const f=formigas[i];if(ativo){f.x+=f.vx*fator;f.y+=f.vy*fator;}desenhar(f);if(f.x<-80||f.x>W+80||f.y<-80||f.y>H+80)formigas.splice(i,1);}
+  for(let i=parts.length-1;i>=0;i--){const p=parts[i];p.vy+=.3;p.vx*=.95;p.vy*=.95;p.x+=p.vx;p.y+=p.vy;p.vida-=.03;ctx.globalAlpha=Math.max(0,p.vida);ctx.fillStyle=p.cor;ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,6.28);ctx.fill();if(p.vida<=0)parts.splice(i,1);}
+  ctx.globalAlpha=1;
+  for(let i=txts.length-1;i>=0;i--){const t=txts[i];t.y-=1.5;t.vida-=.02;ctx.globalAlpha=Math.max(0,t.vida);ctx.fillStyle=t.cor;ctx.font=`900 ${t.tam}px sans-serif`;ctx.textAlign='center';ctx.fillText(t.txt,t.x,t.y);if(t.vida<=0)txts.splice(i,1);}
+  ctx.globalAlpha=1;ctx.restore();
+}
+
+function iniciar(){
+  formigas.length=0;parts.length=0;txts.length=0;pontos=0;boas=0;tempo=0;fator=1;ativo=true;
+  clearTimeout(tEfeito);$('pontos').textContent=0;$('nivel').textContent=1;
+  $('tela-inicio').style.display='none';$('game-over').style.display='none';$('placar').style.display='flex';som(0);
+}
+
+$('btn-comecar').onclick=$('btn-recomecar').onclick=iniciar;
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
